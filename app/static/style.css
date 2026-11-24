@@ -1467,3 +1467,26 @@ body.selecting .spotify-fab { bottom: 158px; }
   .sp-artist .sp-img { width: 68px; height: 68px; }
 }
 html.potato .sp-connect .sp-logo, html.potato .sp-now.playing .sp-img, html.potato .sp-clock .col i { animation: none; }
+
+/* ---------- Playlist als ZIP ---------- */
+.pl-zips { display: grid; gap: 10px; margin-bottom: 14px; }
+.pl-zips[hidden] { display: none; }
+.pl-zip { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 2px solid var(--line); background: var(--card);
+  box-shadow: 4px 4px 0 var(--line-soft); animation: resIn .45s var(--ease) both; }
+.pl-zip.complete { border-color: var(--accent); box-shadow: 4px 4px 0 var(--accent); }
+.pl-zip.pz-pop { animation: pzPop .6s var(--spring); }
+@keyframes pzPop { 40% { transform: scale(1.025) rotate(-.6deg); } }
+.pz-ico { font-size: 26px; flex: none; }
+.pl-zip.complete .pz-ico { animation: spin 3s linear infinite; }
+.pz-info { flex: 1; min-width: 0; }
+.pz-info b { display: block; font: 800 15px var(--display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-info small { display: block; font: 500 11.5px var(--mono); color: var(--paper-3); }
+.pz-bar { height: 5px; margin-top: 7px; background: var(--bg); border: 1px solid var(--line-soft); }
+.pz-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .6s var(--ease); }
+.pz-go { flex: none; white-space: nowrap; }
+@media (max-width: 720px) {
+  .pl-zip { flex-wrap: wrap; gap: 10px; }
+  .pz-info { flex-basis: calc(100% - 90px); }
+  .pz-go { flex: 1; }
+}
+html.potato .pl-zip.complete .pz-ico { animation: none; }

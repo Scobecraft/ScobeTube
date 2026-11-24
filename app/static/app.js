@@ -581,6 +581,61 @@
       ? (can("download") ? "Link oben reinwerfen – oder einfach auf die Seite ziehen." : "Noch keine Downloads sichtbar.")
       : "In dieser Ansicht gibt es keine Einträge.";
     tab.update(all);
+    renderPlaylistZips(all);
+  }
+
+  // --------------------------------------------- playlists als ZIP
+  const hiddenZips = new Set();
+  const zipCards = new Map();
+  function downloadZip(ids, label) {
+    const a = el("a"); a.href = "api/zip?ids=" + ids.join(","); a.download = "";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`ZIP „${label}“ mit ${ids.length} ${ids.length === 1 ? "Datei" : "Dateien"} wird erstellt…`, "success");
+  }
+  function renderPlaylistZips(all) {
+    const box = $("#plZips");
+    if (!can("files")) { box.hidden = true; return; }
+    const groups = new Map();
+    for (const it of all) {
+      if (!it.playlist) continue;
+      if (!groups.has(it.playlist)) groups.set(it.playlist, []);
+      groups.get(it.playlist).push(it);
+    }
+    for (const [name, card] of zipCards) if (!groups.has(name) || hiddenZips.has(name)) { card.remove(); zipCards.delete(name); }
+    for (const [name, items] of groups) {
+      if (items.length < 2 || hiddenZips.has(name)) continue;
+      const done = items.filter((i) => i.status === "done");
+      const active = items.filter((i) => ACTIVE.includes(i.status)).length;
+      const failed = items.length - done.length - active;
+      const size = done.reduce((a, i) => a + (i.filesize || 0), 0);
+      let card = zipCards.get(name);
+      if (!card) {
+        card = el("div", "pl-zip");
+        card.innerHTML = '<span class="pz-ico">📀</span><div class="pz-info"><b></b><small></small><div class="pz-bar"><i></i></div></div>' +
+          '<button type="button" class="btn accent small pz-go"></button><button type="button" class="icon-btn small pz-x" title="Ausblenden" aria-label="Ausblenden">✕</button>';
+        $(".pz-x", card).addEventListener("click", () => { hiddenZips.add(name); card.remove(); zipCards.delete(name); });
+        $(".pz-go", card).addEventListener("click", (e) => {
+          const ids = [...state.items.values()].filter((i) => i.playlist === name && i.status === "done").map((i) => i.id);
+          if (!ids.length) return;
+          downloadZip(ids, name);
+          const r = e.currentTarget.getBoundingClientRect(); fx(r.left + r.width / 2, r.top, 30);
+        });
+        box.append(card); zipCards.set(name, card);
+      }
+      const complete = !active && done.length > 0;
+      if (complete && card.dataset.complete === "0") { restart(card, "pz-pop"); toast(`📀 Playlist „${name}“ ist fertig – jetzt als ZIP laden`, "success", 6000); }
+      card.dataset.complete = complete ? "1" : "0";
+      card.classList.toggle("complete", complete);
+      $(".pz-info b", card).textContent = name;
+      $(".pz-info small", card).textContent = [`${done.length} / ${items.length} fertig`, active ? `${active} laufen noch` : "",
+        failed ? `${failed} fehlgeschlagen` : "", size ? fmtBytes(size) : ""].filter(Boolean).join(" · ");
+      $(".pz-bar i", card).style.width = (done.length / items.length * 100) + "%";
+      const go = $(".pz-go", card);
+      go.disabled = !done.length;
+      go.textContent = complete ? "⬇ Alle als ZIP" : done.length ? `⬇ ZIP (${done.length})` : "Lädt …";
+      go.title = complete ? "Die ganze Playlist als eine ZIP-Datei laden" : "Schon fertige Songs als ZIP laden – der Rest lädt noch";
+    }
+    box.hidden = !zipCards.size;
   }
 
   // --------------------------------------------- tab-titel & favicon
