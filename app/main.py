@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from . import audit, history, imgproxy, library, lyrics, notify, quota, recognize, spotify_account, tags
+from . import audit, convert, history, imgproxy, library, lyrics, notify, quota, recognize, spotify_account, tags
 from .legal import legal
 from . import appdist
 from .healer import healer
@@ -62,6 +62,7 @@ async def _cleanup_loop() -> None:
             await asyncio.to_thread(manager.cleanup_expired)
             await asyncio.to_thread(imgproxy.cleanup)
             await asyncio.to_thread(audit.prune)
+            await asyncio.to_thread(convert.expire)
         except Exception as e:  # noqa: BLE001
             log.error("Auto-Löschung fehlgeschlagen: %s", e)
         await asyncio.sleep(300)
@@ -1242,6 +1243,77 @@ async def add(request: Request):
     _audit(request, "download", "Download gestartet", detail=f"{options.kind}/{options.format} · " + " ".join(urls[:3])
            + (f" (+{len(urls) - 3})" if len(urls) > 3 else ""))
     return {"added": [i.id for i in created]}
+
+
+# ---------------------------------------------------- datei hochladen & umwandeln
+@api.post("/upload/start")
+async def upload_start(request: Request):
+    user = _need(request, "download")
+    data = await _json(request)
+    full = _quota_full(user.username)
+    if full:
+        raise HTTPException(507, full)
+    try:
+        size = int(data.get("size") or 0)
+        return convert.start(user.username, str(data.get("name") or ""), size)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e) or "Ungültige Angabe") from e
+
+
+@api.put("/upload/{uid}")
+async def upload_chunk(uid: str, request: Request, offset: int = 0):
+    user = _need(request, "download")
+    try:
+        convert.get(uid, user.username)
+    except KeyError:
+        raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > convert.CHUNK + 1024:
+            raise HTTPException(413, "Stück zu groß")
+    try:
+        received = await asyncio.to_thread(convert.append, uid, user.username, offset, bytes(body))
+    except KeyError:
+        raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"received": received}
+
+
+@api.post("/upload/{uid}/finish")
+async def upload_finish(uid: str, request: Request):
+    user = _need(request, "download")
+    data = await _json(request)
+    fmt = str(data.get("format") or "mp3")
+    quality = str(data.get("quality") or "best")
+    if fmt not in convert.FORMATS or quality not in convert.QUALITIES:
+        raise HTTPException(400, "Ungültiges Format")
+    try:
+        src, name = convert.take(uid, user.username)
+    except KeyError:
+        raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    try:
+        info = await asyncio.to_thread(convert.probe, src)
+    except (ValueError, subprocess.SubprocessError) as e:
+        src.unlink(missing_ok=True)
+        raise HTTPException(400, str(e) or "Die Datei konnte nicht gelesen werden") from e
+    options = Options.parse({"kind": "audio", "format": fmt, "quality": quality})
+    item = manager.add_upload(src, name, options, user.username, info)
+    _audit(request, "download", "Datei hochgeladen & umgewandelt", detail=f"{name} → {fmt}")
+    return {"id": item.id}
+
+
+@api.delete("/upload/{uid}")
+async def upload_abort(uid: str, request: Request):
+    user = _need(request, "download")
+    try:
+        convert.abort(uid, user.username)
+    except KeyError:
+        pass
+    return {"ok": True}
 
 
 @api.get("/add")

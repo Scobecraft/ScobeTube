@@ -204,6 +204,10 @@ class Manager:
                     self._count(item)
         # Unterbrochene Downloads wieder einreihen
         for item in list(self.items.values()):
+            if item.status in ACTIVE and item.source == "upload":   # hochgeladene Datei ist nach einem Neustart weg
+                item.status, item.note = "error", None
+                item.error = "Der Server wurde während der Umwandlung neu gestartet – bitte die Datei noch einmal hochladen."
+                continue
             if item.status in ACTIVE:
                 item.progress = 0
                 if item.status == "preparing":
@@ -726,9 +730,27 @@ class Manager:
             self._update(item)
         return True
 
+    def add_upload(self, src: Path, name: str, options: Options, owner: str, info: dict[str, Any]) -> Item:
+        """Hochgeladene Datei umwandeln – läuft in der normalen Warteschlange (gleiche Parallelität)."""
+        from . import convert
+        item = Item(url="", options=options, owner=owner, source="upload")
+        item.title = info.get("title") or Path(name).stem
+        item.uploader = info.get("artist")
+        item.duration = info.get("duration")
+        item.status = "queued"
+        item.note = "Hochgeladen – wartet aufs Umwandeln"
+        flag = threading.Event()
+        self.cancel_flags[item.id] = flag
+        with self.lock:
+            self.items[item.id] = item
+        self.emit("added", item.public())
+        self._update(item)
+        self.executor.submit(convert.run, self, item, src, info, flag)
+        return item
+
     def retry(self, item_id: str) -> bool:
         item = self.items.get(item_id)
-        if not item or item.status not in FINISHED:
+        if not item or item.status not in FINISHED or item.source == "upload":
             return False
         item.finished = None
         if item.status == "error":

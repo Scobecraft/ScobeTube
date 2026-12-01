@@ -355,6 +355,137 @@
   }
   $("#resultsClose").addEventListener("click", () => { results.hidden = true; });
 
+
+  // =========================================================== datei hochladen & umwandeln
+  const uploader = (() => {
+    const MEDIA = /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpe?g|ts|3gp|mp3|m4a|aac|wav|flac|ogg|opus|wma|aiff?|amr|mka)$/i;
+    const files = [];   // {file, row, state: wait|up|conv|done|error, uid}
+    let running = false;
+    const opt = { fmt: store("upFmt") || "mp3", q: store("upQ") || "best" };
+    const NOQ = ["flac", "wav", "original"];
+    function renderOpts() {
+      $$("#upFmt .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.fmt));
+      $$("#upQ .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.q));
+      $("#upQGroup").hidden = NOQ.includes(opt.fmt);
+    }
+    $("#upFmt").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.fmt = c.dataset.v; store("upFmt", opt.fmt); renderOpts(); });
+    $("#upQ").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.q = c.dataset.v; store("upQ", opt.q); renderOpts(); });
+    renderOpts();
+
+    function setRow(f, state, text, pct) {
+      f.state = state;
+      f.row.dataset.state = state;
+      if (text != null) $(".up-st", f.row).textContent = text;
+      if (pct != null) $(".up-bar i", f.row).style.width = Math.max(0, Math.min(100, pct)) + "%";
+      updateButtons();
+    }
+    function updateButtons() {
+      const waiting = files.filter((f) => f.state === "wait").length;
+      $("#upGo").disabled = running || !waiting;
+      $("#upGo").firstElementChild.textContent = running ? "Läuft …" : waiting > 1 ? `${waiting} Dateien hochladen & umwandeln` : "Hochladen & umwandeln";
+      $("#upClear").hidden = running || !files.length;
+    }
+    function add(list) {
+      const ok = [...list].filter((f) => MEDIA.test(f.name) || /^(video|audio)\//.test(f.type));
+      if (ok.length < list.length) toast(`${list.length - ok.length} Datei(en) übersprungen – nur Video- und Audiodateien`, "error");
+      if (!ok.length) return;
+      openModal("upModal");
+      for (const file of ok) {
+        const row = el("div", "up-row"); row.style.setProperty("--i", files.length % 10);
+        const icon = /^audio\//.test(file.type) || /\.(mp3|m4a|aac|wav|flac|ogg|opus|wma|aiff?|amr|mka)$/i.test(file.name) ? "♫" : "▶";
+        row.innerHTML = '<span class="up-kind"></span><div class="up-info"><b></b><small><span class="up-size"></span> · <span class="up-st"></span></small><div class="up-bar"><i></i></div></div><button type="button" class="icon-btn small up-x" aria-label="Entfernen">✕</button>';
+        $(".up-kind", row).textContent = icon;
+        $(".up-info b", row).textContent = file.name; $(".up-info b", row).title = file.name;
+        $(".up-size", row).textContent = fmtBytes(file.size);
+        const f = { file, row, state: "wait", uid: null, abort: false };
+        $(".up-x", row).addEventListener("click", () => {
+          if (f.state === "up") { f.abort = true; return; }
+          files.splice(files.indexOf(f), 1); row.remove(); updateButtons();
+        });
+        files.push(f);
+        $("#upList").append(row);
+        setRow(f, "wait", "bereit", 0);
+      }
+    }
+    // Ein Stück per XHR hochladen (damit es einen echten Fortschritt gibt)
+    function putChunk(uid, offset, blob, onProgress) {
+      return new Promise((resolve, reject) => {
+        const x = new XMLHttpRequest();
+        x.open("PUT", `api/upload/${uid}?offset=${offset}`);
+        x.setRequestHeader("X-ScobeTube", "1");
+        x.upload.onprogress = (e) => onProgress(e.loaded);
+        x.onload = () => {
+          if (x.status === 200) return resolve(JSON.parse(x.responseText));
+          let msg = `Fehler ${x.status}`; try { msg = JSON.parse(x.responseText).detail || msg; } catch { /* egal */ }
+          const err = new Error(msg); err.status = x.status; reject(err);
+        };
+        x.onerror = () => reject(new Error("Verbindung unterbrochen"));
+        x.send(blob);
+      });
+    }
+    async function uploadOne(f) {
+      const size = f.file.size;
+      setRow(f, "up", "Hochladen 0 %", 0);
+      const { id, chunk } = await api("upload/start", { method: "POST", body: { name: f.file.name, size } });
+      f.uid = id;
+      let offset = 0;
+      while (offset < size) {
+        if (f.abort) { await api(`upload/${id}`, { method: "DELETE" }).catch(() => {}); throw new Error("abgebrochen"); }
+        const end = Math.min(size, offset + chunk);
+        let tries = 0;
+        for (;;) {
+          try {
+            await putChunk(id, offset, f.file.slice(offset, end), (loaded) => {
+              const pct = (offset + loaded) / size * 100;
+              setRow(f, "up", `Hochladen ${Math.floor(pct)} %`, pct);
+            });
+            break;
+          } catch (err) {
+            if (++tries >= 4 || (err.status && err.status < 500 && err.status !== 409)) throw err;
+            setRow(f, "up", `Verbindung wackelt – neuer Versuch (${tries}/3) …`);
+            await new Promise((r) => setTimeout(r, 1500 * tries));
+          }
+        }
+        offset = end;
+      }
+      setRow(f, "conv", "Wird umgewandelt …", 100);
+      const r = await api(`upload/${id}/finish`, { method: "POST", body: { format: opt.fmt, quality: opt.q } });
+      f.itemId = r.id;
+      setRow(f, "done", "✓ in der Queue – wird umgewandelt", 100);
+    }
+    async function runAll() {
+      if (running) return;
+      running = true; updateButtons();
+      let ok = 0;
+      for (const f of files) {
+        if (f.state !== "wait") continue;
+        try { await uploadOne(f); ok++; }
+        catch (err) { setRow(f, "error", err.message === "abgebrochen" ? "Abgebrochen" : "✕ " + err.message); }
+      }
+      running = false; updateButtons();
+      if (ok) toast(ok === 1 ? "Datei hochgeladen – wird jetzt umgewandelt" : `${ok} Dateien hochgeladen – werden jetzt umgewandelt`, "success");
+    }
+    $("#upGo").addEventListener("click", runAll);
+    $("#upClear").addEventListener("click", () => {
+      for (const f of [...files]) if (f.state !== "up" && f.state !== "conv") { files.splice(files.indexOf(f), 1); f.row.remove(); }
+      updateButtons();
+    });
+    $("#upFile").addEventListener("change", (e) => { add([...e.target.files]); e.target.value = ""; });
+    const dz = $("#upDrop");
+    ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add("over"); }));
+    dz.addEventListener("dragleave", () => dz.classList.remove("over"));
+    dz.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove("over"); dragDepth = 0; $("#drop").classList.remove("show"); add([...e.dataTransfer.files]); });
+    $("#upOpen").addEventListener("click", () => { openModal("upModal"); updateButtons(); });
+    addEventListener("beforeunload", (e) => { if (running) { e.preventDefault(); e.returnValue = ""; } });
+    // Status in der Liste aktuell halten, sobald der Eintrag fertig umgewandelt ist
+    return { add, itemUpdate(it) {
+      const f = files.find((x) => x.itemId === it.id); if (!f) return;
+      if (it.status === "processing") setRow(f, "done", `Wird umgewandelt … ${Math.floor(it.progress || 0)} %`);
+      else if (it.status === "done") setRow(f, "done", `✓ Fertig: ${it.filename} (${fmtBytes(it.filesize)})`);
+      else if (it.status === "error") setRow(f, "error", "✕ " + (it.error || "Fehler"));
+    } };
+  })();
+
   // ------------------------------------------------------ drag & drop
   let dragDepth = 0;
   const drop = $("#drop");
@@ -364,6 +495,8 @@
   addEventListener("drop", (e) => {
     e.preventDefault(); dragDepth = 0; drop.classList.remove("show");
     if (!can("download")) return;
+    const dropped = [...(e.dataTransfer.files || [])];
+    if (dropped.length) { uploader.add(dropped); return; }
     const t = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
     if (t && isUrl(t)) { const d = detectSource(t); if (d) setSource(d, false); submitUrls(t).catch((err) => toast(err.message, "error")); }
     else toast("Das war kein Link", "error");
@@ -456,7 +589,8 @@
     let dur = it.duration;
     if (dur && (o.start != null || o.end != null)) dur = Math.max(0, Math.min(o.end ?? dur, dur) - (o.start || 0));
     $(".dur", node).textContent = dur ? fmtTime(dur) : "";
-    const srcName = it.source === "generic" ? "" : it.source === "archiveorg" ? "archive.org" : (it.source || "");
+    const srcName = it.source === "generic" ? "" : it.source === "archiveorg" ? "archive.org" : it.source === "upload" ? "Upload" : (it.source || "");
+    node.dataset.src = it.source || "";
     const src = $(".src", node); src.textContent = srcName; src.className = "src " + (it.source || "");
     $(".tag.status", node).textContent = STATUS[it.status] || it.status;
     const q = o.kind === "audio" && NO_QUALITY.includes(o.format) ? "" : o.quality !== "best" ? " · " + qLabel(o.kind, o.quality) : "";
@@ -536,6 +670,7 @@
   const schedule = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; reorder(); updateCounts(); }); };
 
   function upsert(it) {
+    if (it.source === "upload") uploader.itemUpdate(it);
     const prev = state.items.get(it.id);
     state.items.set(it.id, it);
     let node = list.querySelector(`[data-id="${it.id}"]`);
@@ -2585,6 +2720,7 @@
     $("#menuUsers").hidden = !can("admin");
     $("#menuAudit").hidden = !can("admin");
     $("#recOpen").hidden = !can("download");
+    $("#upOpen").hidden = !can("download");
     renderQuota(me.user.quota);
     set2faPill(me.user.twofa);
     $("#deck").hidden = !can("download");
