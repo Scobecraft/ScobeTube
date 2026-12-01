@@ -1200,6 +1200,7 @@ async def info(request: Request):
         "max_concurrent": config.MAX_CONCURRENT,
         "retention_hours": config.RETENTION_HOURS,
         "ai_cover": aicover.settings()["enabled"],
+        "upload_max": convert.MAX_BYTES,
         "started_at": STARTED_AT,
         "server_time": time.time(),
         "container_uptime": _container_uptime(),
@@ -1261,6 +1262,16 @@ async def upload_start(request: Request):
         raise HTTPException(400, str(e) or "Ungültige Angabe") from e
 
 
+@api.get("/upload/{uid}")
+async def upload_status(uid: str, request: Request):
+    user = _need(request, "download")
+    try:
+        sess = convert.get(uid, user.username)
+    except KeyError:
+        raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
+    return {"received": sess["received"], "size": sess["size"]}
+
+
 @api.put("/upload/{uid}")
 async def upload_chunk(uid: str, request: Request, offset: int = 0):
     user = _need(request, "download")
@@ -1268,17 +1279,33 @@ async def upload_chunk(uid: str, request: Request, offset: int = 0):
         convert.get(uid, user.username)
     except KeyError:
         raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
-    body = bytearray()
-    async for part in request.stream():
-        body.extend(part)
-        if len(body) > convert.CHUNK + 1024:
-            raise HTTPException(413, "Stück zu groß")
     try:
-        received = await asyncio.to_thread(convert.append, uid, user.username, offset, bytes(body))
+        sess = convert.append_stream(uid, user.username, offset)
     except KeyError:
         raise HTTPException(404, "Upload nicht gefunden oder abgelaufen") from None
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
+    if sess.get("busy"):
+        raise HTTPException(409, "Für diesen Upload läuft schon ein Stück")
+    sess["busy"] = True
+    written = 0
+    try:
+        # direkt auf die Platte schreiben – auch große Stücke belegen kaum Arbeitsspeicher
+        with sess["path"].open("r+b") as f:
+            f.truncate(offset)
+            f.seek(offset)
+            async for part in request.stream():
+                written += len(part)
+                if written > convert.CHUNK + 1024 or offset + written > sess["size"]:
+                    raise HTTPException(413, "Stück zu groß")
+                await asyncio.to_thread(f.write, part)
+        received = convert.commit(uid, user.username, sess, written)
+    except HTTPException:
+        raise
+    except OSError as e:
+        raise HTTPException(507, "Speichern auf dem Server fehlgeschlagen – ist die Platte voll?") from e
+    finally:
+        sess["busy"] = False
     return {"received": received}
 
 

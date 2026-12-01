@@ -371,6 +371,7 @@
       $$("#upCover .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.cover));
       $$("#upStyle .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.style));
       $("#upQGroup").hidden = NOQ.includes(opt.fmt);
+      if (state.info && state.info.upload_max) $("#upMax").textContent = fmtBytes(state.info.upload_max);
       const noCover = opt.fmt === "wav";
       $("#upCoverGroup").hidden = noCover;
       $("#upAi").hidden = noCover || opt.cover !== "ai";
@@ -449,30 +450,44 @@
         x.send(blob);
       });
     }
+    const MB = 1024 * 1024;
+    const fmtEta = (sec) => sec < 60 ? `${Math.max(1, Math.round(sec))} s` : sec < 3600 ? `${Math.round(sec / 60)} Min.` : `${Math.floor(sec / 3600)} Std. ${Math.round(sec % 3600 / 60)} Min.`;
     async function uploadOne(f) {
       const size = f.file.size;
+      const max = state.info && state.info.upload_max;
+      if (max && size > max) throw new Error(`Zu groß – maximal ${fmtBytes(max)} pro Datei`);
       setRow(f, "up", "Hochladen 0 %", 0);
-      const { id, chunk } = await api("upload/start", { method: "POST", body: { name: f.file.name, size } });
+      const start = await api("upload/start", { method: "POST", body: { name: f.file.name, size } });
+      const id = start.id, maxChunk = start.chunk;
+      let chunk = start.chunk_start || 8 * MB;
       f.uid = id;
-      let offset = 0;
+      let offset = 0, tries = 0;
+      const t0 = Date.now();
       while (offset < size) {
         if (f.abort) { await api(`upload/${id}`, { method: "DELETE" }).catch(() => {}); throw new Error("abgebrochen"); }
         const end = Math.min(size, offset + chunk);
-        let tries = 0;
-        for (;;) {
-          try {
-            await putChunk(id, offset, f.file.slice(offset, end), (loaded) => {
-              const pct = (offset + loaded) / size * 100;
-              setRow(f, "up", `Hochladen ${Math.floor(pct)} %`, pct);
-            });
-            break;
-          } catch (err) {
-            if (++tries >= 4 || (err.status && err.status < 500 && err.status !== 409)) throw err;
-            setRow(f, "up", `Verbindung wackelt – neuer Versuch (${tries}/3) …`);
-            await new Promise((r) => setTimeout(r, 1500 * tries));
-          }
+        const tStart = Date.now();
+        try {
+          await putChunk(id, offset, f.file.slice(offset, end), (loaded) => {
+            const done = offset + loaded, pct = done / size * 100;
+            const rate = done / Math.max(1, (Date.now() - t0) / 1000);
+            setRow(f, "up", `Hochladen ${Math.floor(pct)} % · ${fmtBytes(rate)}/s · noch ca. ${fmtEta((size - done) / Math.max(1, rate))}`, pct);
+          });
+          tries = 0;
+          // Stückgröße an die Leitung anpassen: Ziel ~20 s pro Stück (Cloudflare bricht nach 100 s ab)
+          const secs = Math.max(0.5, (Date.now() - tStart) / 1000);
+          chunk = Math.max(4 * MB, Math.min(maxChunk, Math.round((end - offset) / secs * 20 / MB) * MB));
+          offset = end;
+        } catch (err) {
+          if (err.status === 404) throw new Error("Upload abgelaufen – bitte neu starten");
+          if (err.status === 413 || err.status === 507 || err.status === 403) throw err;
+          if (++tries > 8) throw err;
+          chunk = Math.max(4 * MB, Math.floor(chunk / 2 / MB) * MB);   // nach einem Abbruch kleinere Stücke
+          setRow(f, "up", `Verbindung wackelt – mache weiter (Versuch ${tries}/8) …`);
+          await new Promise((r) => setTimeout(r, Math.min(20000, 1500 * tries)));
+          // Wo steht der Server wirklich? (Antwort kann verloren gegangen sein)
+          try { offset = (await api(`upload/${id}`)).received; } catch (e2) { if (/abgelaufen|nicht gefunden/.test(e2.message)) throw new Error("Upload abgelaufen – bitte neu starten"); }
         }
-        offset = end;
       }
       setRow(f, "conv", "Wird umgewandelt …", 100);
       const fd = new FormData();

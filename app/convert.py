@@ -22,11 +22,15 @@ from . import aicover, config, tags
 
 log = logging.getLogger("scobetube.convert")
 
-CHUNK = 32 * 1024 * 1024
+# Größtes erlaubtes Stück pro Anfrage. Der Browser passt die Größe an die Leitung an (Ziel ~20 s pro Stück),
+# damit Cloudflare (100 MB und 100 s pro Anfrage) nie zuschlägt.
+CHUNK = 64 * 1024 * 1024
+CHUNK_START = 8 * 1024 * 1024
+DISK_RESERVE = 1024 ** 3   # so viel muss auf dem Server immer frei bleiben
 try:
-    MAX_BYTES = max(1, int(os.environ.get("UPLOAD_MAX_MB", "4096"))) * 1024 * 1024
+    MAX_BYTES = max(1, int(os.environ.get("UPLOAD_MAX_MB", "10240"))) * 1024 * 1024
 except ValueError:
-    MAX_BYTES = 4096 * 1024 * 1024
+    MAX_BYTES = 10240 * 1024 * 1024
 IDLE_TIMEOUT = 3600
 FORMATS = ("mp3", "m4a", "opus", "flac", "wav", "original")
 QUALITIES = ("best", "320", "256", "192", "128")
@@ -57,16 +61,31 @@ def start(owner: str, name: str, size: int) -> dict[str, Any]:
     if size <= 0:
         raise ValueError("Die Datei ist leer")
     if size > MAX_BYTES:
-        raise ValueError(f"Die Datei ist zu groß (max. {MAX_BYTES // 1024 ** 3 or MAX_BYTES // 1024 ** 2} "
-                         f"{'GB' if MAX_BYTES >= 1024 ** 3 else 'MB'})")
+        raise ValueError(f"Die Datei ist zu groß (max. {limit_text()})")
     expire()
+    # Passt die Datei noch auf den Server? (inkl. der Uploads, die gerade laufen)
+    with _lock:
+        pending = sum(x["size"] - x["received"] for x in _sessions.values())
+    free = shutil.disk_usage(_dir()).free
+    if size + pending + DISK_RESERVE > free:
+        room = max(0, free - pending - DISK_RESERVE)
+        raise ValueError(f"Auf dem Server ist nicht genug Platz frei (noch {_gb(room)} möglich, "
+                         f"die Datei hat {_gb(size)}). Bitte alte Downloads löschen.")
     uid = secrets.token_urlsafe(12)
     path = _dir() / uid
     path.write_bytes(b"")
     with _lock:
         _sessions[uid] = {"owner": owner.lower(), "name": name, "size": size, "received": 0, "path": path,
                           "ts": time.time()}
-    return {"id": uid, "chunk": CHUNK}
+    return {"id": uid, "chunk": CHUNK, "chunk_start": CHUNK_START}
+
+
+def _gb(b: float) -> str:
+    return f"{b / 1024 ** 3:.1f} GB".replace(".", ",") if b >= 1024 ** 3 else f"{b / 1024 ** 2:.0f} MB"
+
+
+def limit_text() -> str:
+    return f"{MAX_BYTES // 1024 ** 3} GB" if MAX_BYTES >= 1024 ** 3 else f"{MAX_BYTES // 1024 ** 2} MB"
 
 
 def get(uid: str, owner: str) -> dict[str, Any]:
@@ -75,6 +94,21 @@ def get(uid: str, owner: str) -> dict[str, Any]:
     if not s or s["owner"] != owner.lower():
         raise KeyError(uid)
     return s
+
+
+def append_stream(uid: str, owner: str, offset: int):
+    """Prüft die Position und gibt (Datei-Handle, Sitzung) zum Anhängen zurück."""
+    s = get(uid, owner)
+    if offset != s["received"]:
+        raise ValueError(f"Falsche Position (erwartet {s['received']})")
+    return s
+
+
+def commit(uid: str, owner: str, s: dict[str, Any], written: int) -> int:
+    with _lock:
+        s["received"] += written
+        s["ts"] = time.time()
+        return s["received"]
 
 
 def append(uid: str, owner: str, offset: int, data: bytes) -> int:
