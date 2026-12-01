@@ -361,13 +361,37 @@
     const MEDIA = /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpe?g|ts|3gp|mp3|m4a|aac|wav|flac|ogg|opus|wma|aiff?|amr|mka)$/i;
     const files = [];   // {file, row, state: wait|up|conv|done|error, uid}
     let running = false;
-    const opt = { fmt: store("upFmt") || "mp3", q: store("upQ") || "best" };
+    const opt = { fmt: store("upFmt") || "mp3", q: store("upQ") || "best", cover: store("upCover") || "video", style: store("upStyle") || "art" };
     const NOQ = ["flac", "wav", "original"];
+    let coverFile = null, coverUrl = null;
     function renderOpts() {
+      if (opt.cover === "ai" && state.info && state.info.ai_cover === false) opt.cover = "video";
       $$("#upFmt .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.fmt));
       $$("#upQ .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.q));
+      $$("#upCover .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.cover));
+      $$("#upStyle .chip").forEach((c) => c.classList.toggle("active", c.dataset.v === opt.style));
       $("#upQGroup").hidden = NOQ.includes(opt.fmt);
+      const noCover = opt.fmt === "wav";
+      $("#upCoverGroup").hidden = noCover;
+      $("#upAi").hidden = noCover || opt.cover !== "ai";
+      $("#upCustom").hidden = noCover || opt.cover !== "custom";
+      $('#upCover .chip[data-v="ai"]').hidden = !!(state.info && state.info.ai_cover === false);
+      updateButtons();
     }
+    $("#upCover").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.cover = c.dataset.v; store("upCover", opt.cover); renderOpts(); });
+    $("#upStyle").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.style = c.dataset.v; store("upStyle", opt.style); renderOpts(); });
+    $("#upCoverFile").addEventListener("change", (e) => {
+      const f = e.target.files[0]; e.target.value = "";
+      if (!f) return;
+      if (!/^image\//.test(f.type)) return toast("Bitte ein Bild wählen (JPG, PNG, WebP, GIF)", "error");
+      if (f.size > 15 * 1024 * 1024) return toast("Bild ist zu groß (max. 15 MB)", "error");
+      coverFile = f;
+      if (coverUrl) URL.revokeObjectURL(coverUrl);
+      coverUrl = URL.createObjectURL(f);
+      $("#upCoverPrev").src = coverUrl; $("#upCustom").classList.add("has");
+      $("#upCoverName").textContent = f.name;
+      updateButtons();
+    });
     $("#upFmt").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.fmt = c.dataset.v; store("upFmt", opt.fmt); renderOpts(); });
     $("#upQ").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; opt.q = c.dataset.v; store("upQ", opt.q); renderOpts(); });
     renderOpts();
@@ -381,7 +405,9 @@
     }
     function updateButtons() {
       const waiting = files.filter((f) => f.state === "wait").length;
-      $("#upGo").disabled = running || !waiting;
+      const needImg = opt.cover === "custom" && opt.fmt !== "wav" && !coverFile;
+      $("#upGo").disabled = running || !waiting || needImg;
+      $("#upGo").title = needImg ? "Erst ein Cover-Bild auswählen" : "";
       $("#upGo").firstElementChild.textContent = running ? "Läuft …" : waiting > 1 ? `${waiting} Dateien hochladen & umwandeln` : "Hochladen & umwandeln";
       $("#upClear").hidden = running || !files.length;
     }
@@ -389,7 +415,7 @@
       const ok = [...list].filter((f) => MEDIA.test(f.name) || /^(video|audio)\//.test(f.type));
       if (ok.length < list.length) toast(`${list.length - ok.length} Datei(en) übersprungen – nur Video- und Audiodateien`, "error");
       if (!ok.length) return;
-      openModal("upModal");
+      openModal("upModal"); renderOpts();
       for (const file of ok) {
         const row = el("div", "up-row"); row.style.setProperty("--i", files.length % 10);
         const icon = /^audio\//.test(file.type) || /\.(mp3|m4a|aac|wav|flac|ogg|opus|wma|aiff?|amr|mka)$/i.test(file.name) ? "♫" : "▶";
@@ -449,7 +475,12 @@
         offset = end;
       }
       setRow(f, "conv", "Wird umgewandelt …", 100);
-      const r = await api(`upload/${id}/finish`, { method: "POST", body: { format: opt.fmt, quality: opt.q } });
+      const fd = new FormData();
+      fd.append("format", opt.fmt); fd.append("quality", opt.q);
+      fd.append("cover", opt.fmt === "wav" ? "none" : opt.cover);
+      if (opt.cover === "ai") { fd.append("style", opt.style); fd.append("prompt", $("#upPrompt").value.trim()); }
+      if (opt.cover === "custom" && coverFile) fd.append("cover_file", coverFile, coverFile.name);
+      const r = await api(`upload/${id}/finish`, { method: "POST", body: fd });
       f.itemId = r.id;
       setRow(f, "done", "✓ in der Queue – wird umgewandelt", 100);
     }
@@ -475,7 +506,7 @@
     ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add("over"); }));
     dz.addEventListener("dragleave", () => dz.classList.remove("over"));
     dz.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove("over"); dragDepth = 0; $("#drop").classList.remove("show"); add([...e.dataTransfer.files]); });
-    $("#upOpen").addEventListener("click", () => { openModal("upModal"); updateButtons(); });
+    $("#upOpen").addEventListener("click", () => { openModal("upModal"); renderOpts(); });
     addEventListener("beforeunload", (e) => { if (running) { e.preventDefault(); e.returnValue = ""; } });
     // Status in der Liste aktuell halten, sobald der Eintrag fertig umgewandelt ist
     return { add, itemUpdate(it) {
@@ -604,7 +635,7 @@
     if (t.textContent !== it.title) { t.textContent = it.title; t.title = it.title; }
     $(".sub", node).textContent = it.uploader || "";
 
-    const p = it.status === "downloading" ? (it.progress || 0) : 0;
+    const p = it.status === "downloading" || (it.status === "processing" && it.source === "upload") ? (it.progress || 0) : 0;
     $(".ring .rv", node).style.strokeDashoffset = String(201 * (1 - p / 100));
     $(".pct", node).textContent = it.note && !p ? "" : Math.floor(p) + "%";
     const on = Math.round(p / 100 * CELLS);
@@ -620,11 +651,14 @@
       if (it.speed) add("", `${fmtBytes(it.speed)}/s`);
       if (it.eta != null) add("", `ETA ${fmtTime(it.eta)}`);
       if (it.note) add("", it.note);
+    } else if (it.status === "processing" && it.source === "upload") {
+      add(`${p.toFixed(0)}%`); add("", it.note || "Wird umgewandelt…");
     } else if (it.status === "processing") add("", "Konvertiere & schreibe Metadaten…");
     else if (it.status === "queued") add("", "Wartet auf freien Slot…");
     else if (it.status === "preparing") add("", "Hole Infos…");
     else if (it.status === "done") {
       if (it.filesize) add(fmtBytes(it.filesize));
+      if (it.note) { add("", it.note); parts[parts.length - 1].className = "busy-note"; }
       const left = it.keep ? null : expiresIn(it);
       if (it.keep && state.info && state.info.retention_hours) { add("", "📌 wird behalten"); parts[parts.length - 1].className = "expires kept"; }
       if (left != null) { add("", `🗑 ${left > 0 ? "löscht sich in " + fmtLeft(left) : "wird gleich gelöscht"}`); parts[parts.length - 1].className = "expires" + (left < 3600 ? " soon" : ""); }
@@ -2477,6 +2511,7 @@
 
   // =========================================================== admin: erkennung & spotify-app
   async function loadAdminExtras() {
+    loadAiCover();
     try {
       const r = await api("recognize/settings");
       $("#secRecognize").hidden = false;
@@ -2494,6 +2529,28 @@
       $("#spAppPill").textContent = sp.configured ? "eingerichtet" : "aus"; $("#spAppPill").classList.toggle("on", sp.configured);
     } catch { /* egal */ }
   }
+  async function loadAiCover() {
+    try {
+      const a = await api("aicover/settings");
+      $("#secAiCover").hidden = false;
+      $("#aiEnabled").checked = a.enabled;
+      $("#aiPill").textContent = !a.enabled ? "aus" : a.provider === "pollinations" ? "an · Pollinations" : a.has_horde_key ? "an · AI Horde (Schlüssel)" : "an · AI Horde (anonym)";
+      $("#aiPill").classList.toggle("on", a.enabled);
+      $("#aiHorde").value = ""; $("#aiHorde").placeholder = a.has_horde_key ? "•••• gespeichert" : "leer = anonym (langsamer)";
+      $("#aiPoll").value = ""; $("#aiPoll").placeholder = a.has_pollinations_token ? "•••• gespeichert" : "leer = nicht benutzen";
+      $("#aiClear").hidden = !(a.has_horde_key || a.has_pollinations_token);
+    } catch { /* keine Rechte */ }
+  }
+  $("#aiSave").addEventListener("click", async () => {
+    try {
+      await api("aicover/settings", { method: "PUT", body: { enabled: $("#aiEnabled").checked, horde_key: $("#aiHorde").value || undefined, pollinations_token: $("#aiPoll").value || undefined } });
+      toast("KI-Cover gespeichert", "success"); loadAiCover(); loadInfo();
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#aiClear").addEventListener("click", async () => {
+    try { await api("aicover/settings", { method: "PUT", body: { clear_horde_key: true, clear_pollinations_token: true } }); toast("Schlüssel entfernt"); loadAiCover(); }
+    catch (err) { toast(err.message, "error"); }
+  });
   $("#recSave").addEventListener("click", async () => {
     try { await api("recognize/settings", { method: "PUT", body: { enabled: $("#recEnabled").checked, token: $("#recToken").value || undefined } }); toast("Song-Erkennung gespeichert", "success"); loadAdminExtras(); }
     catch (err) { toast(err.message, "error"); }

@@ -6,3 +6,4 @@ mutagen
 webauthn
 segno
 pyaxmlparser
+pillow>=11

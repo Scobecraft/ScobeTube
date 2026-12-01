@@ -290,6 +290,18 @@
         <div class="acts"><button class="btn small" id="recSave"><span>Speichern</span></button><button class="btn ghost small" id="recClear" hidden><span>Schlüssel entfernen</span></button></div>
       </div>
 
+      <div class="section lib-sec" id="secAiCover" hidden>
+        <div class="txt"><h4>🎨 KI-Cover <span class="pill" id="aiPill">an</span></h4>
+          <p>Beim Umwandeln eigener Dateien kann eine KI das Cover malen – immer mit Schallplatte und ohne Wasserzeichen. Standard ist die freie <b>AI Horde</b> (stablehorde.net, ohne Konto, anonym aber manchmal ein paar Minuten). Schneller geht es mit einem kostenlosen Horde-Schlüssel (stablehorde.net/register) oder einem <b>Pollinations</b>-Token (auth.pollinations.ai).</p>
+          <div class="lib-grid">
+            <label class="toggle"><input type="checkbox" id="aiEnabled"><span class="box-t"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>KI-Cover erlauben</label>
+            <label class="field"><span class="label">AI-Horde-Schlüssel (optional)</span><input class="input mono" id="aiHorde" type="password" autocomplete="new-password"></label>
+            <label class="field"><span class="label">Pollinations-Token (optional, wird dann bevorzugt)</span><input class="input mono" id="aiPoll" type="password" autocomplete="new-password"></label>
+          </div>
+        </div>
+        <div class="acts"><button class="btn small" id="aiSave"><span>Speichern</span></button><button class="btn ghost small" id="aiClear" hidden><span>Schlüssel entfernen</span></button></div>
+      </div>
+
       <div class="section lib-sec" id="secSpotifyApp" hidden>
         <div class="txt"><h4>🟢 Spotify-Konten <span class="pill" id="spAppPill">aus</span></h4>
           <p>Damit sich Benutzer mit Spotify verbinden können (Verlauf, Top-Songs, Hörprofil), brauchst du einmalig eine eigene Spotify-App:</p>
@@ -582,7 +594,26 @@
         <div class="opt-group" id="upQGroup"><span class="label">Qualität</span>
           <div class="chips" id="upQ"><button type="button" class="chip" data-v="best">Beste</button><button type="button" class="chip" data-v="320">320k</button><button type="button" class="chip" data-v="256">256k</button><button type="button" class="chip" data-v="192">192k</button><button type="button" class="chip" data-v="128">128k</button></div></div>
       </div>
-      <p class="legal-small" id="upHint">Aus Videos wird nur die Tonspur genommen, ein Standbild wird zum Cover. Das Ergebnis erscheint wie ein normaler Download in der Queue.</p>
+      <div class="opt-group up-cover-group" id="upCoverGroup"><span class="label">Cover</span>
+        <div class="chips" id="upCover">
+          <button type="button" class="chip" data-v="video" title="Standbild aus dem Video bzw. das Cover, das schon in der Audiodatei steckt">🎬 Aus dem Video</button>
+          <button type="button" class="chip" data-v="ai" title="Von einer KI gemalt – immer mit Schallplatte, ohne Wasserzeichen">🎨 KI-Cover</button>
+          <button type="button" class="chip" data-v="custom">🖼 Eigenes Bild</button>
+          <button type="button" class="chip" data-v="none">Kein Cover</button>
+        </div>
+      </div>
+      <div class="up-ai" id="upAi" hidden>
+        <span class="label">Stil</span>
+        <div class="chips" id="upStyle"><button type="button" class="chip" data-v="art">Kunstvoll</button><button type="button" class="chip" data-v="neon">Neon</button><button type="button" class="chip" data-v="photo">Foto</button><button type="button" class="chip" data-v="minimal">Minimal</button><button type="button" class="chip" data-v="anime">Anime</button><button type="button" class="chip" data-v="dark">Düster</button></div>
+        <label class="field"><span class="label">Was soll drauf? (optional)</span><input class="input" id="upPrompt" maxlength="300" placeholder="z. B. sunset at the beach, palm trees – Englisch klappt am besten; leer = passend zum Titel" autocomplete="off"></label>
+        <p class="legal-small">🎶 Die KI malt das Motiv, ScobeTube macht daraus eine Plattenhülle mit herausschauender Schallplatte – ohne Wasserzeichen. Die MP3 ist sofort fertig, das KI-Cover kommt ein paar Minuten später automatisch dazu. An den KI-Dienst geht nur die Beschreibung bzw. der Titel.</p>
+      </div>
+      <div class="up-custom" id="upCustom" hidden>
+        <label class="up-cover-pick"><input type="file" id="upCoverFile" accept="image/*" hidden><img id="upCoverPrev" alt=""><span class="ph">🖼</span></label>
+        <div><b id="upCoverName">Noch kein Bild gewählt</b><p class="legal-small">JPG, PNG, WebP oder GIF · wird quadratisch eingepasst · gilt für alle Dateien in der Liste</p>
+          <label class="btn ghost small" for="upCoverFile"><span>Bild auswählen</span></label></div>
+      </div>
+      <p class="legal-small" id="upHint">Aus Videos wird nur die Tonspur genommen. Das Ergebnis erscheint wie ein normaler Download in der Queue.</p>
       <div class="up-acts">
         <button class="btn ghost small" id="upClear" type="button">Liste leeren</button>
         <button class="btn accent" id="upGo" type="button" disabled><span>Hochladen &amp; umwandeln</span></button>

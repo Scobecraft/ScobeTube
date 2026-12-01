@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from . import audit, convert, history, imgproxy, library, lyrics, notify, quota, recognize, spotify_account, tags
+from . import aicover, audit, convert, history, imgproxy, library, lyrics, notify, quota, recognize, spotify_account, tags
 from .legal import legal
 from . import appdist
 from .healer import healer
@@ -1199,6 +1199,7 @@ async def info(request: Request):
         "cookies": config.COOKIES_FILE.is_file(),
         "max_concurrent": config.MAX_CONCURRENT,
         "retention_hours": config.RETENTION_HOURS,
+        "ai_cover": aicover.settings()["enabled"],
         "started_at": STARTED_AT,
         "server_time": time.time(),
         "container_uptime": _container_uptime(),
@@ -1284,11 +1285,27 @@ async def upload_chunk(uid: str, request: Request, offset: int = 0):
 @api.post("/upload/{uid}/finish")
 async def upload_finish(uid: str, request: Request):
     user = _need(request, "download")
-    data = await _json(request)
+    form = await request.form()
+    data = {k: v for k, v in form.items() if isinstance(v, str)}
     fmt = str(data.get("format") or "mp3")
     quality = str(data.get("quality") or "best")
     if fmt not in convert.FORMATS or quality not in convert.QUALITIES:
         raise HTTPException(400, "Ungültiges Format")
+    cover_mode = data.get("cover") or "video"
+    if cover_mode not in ("video", "ai", "custom", "none"):
+        raise HTTPException(400, "Ungültige Cover-Wahl")
+    if cover_mode == "ai" and not aicover.settings()["enabled"]:
+        raise HTTPException(403, "KI-Cover sind vom Admin abgeschaltet")
+    cover_jpeg = None
+    if cover_mode == "custom":
+        up = form.get("cover_file")
+        raw = await up.read(tags.MAX_COVER_BYTES + 1) if up is not None and hasattr(up, "read") else b""
+        if not raw:
+            raise HTTPException(400, "Bitte ein Bild für das Cover auswählen")
+        try:
+            cover_jpeg = await asyncio.to_thread(tags.normalize_cover, raw)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     try:
         src, name = convert.take(uid, user.username)
     except KeyError:
@@ -1301,9 +1318,26 @@ async def upload_finish(uid: str, request: Request):
         src.unlink(missing_ok=True)
         raise HTTPException(400, str(e) or "Die Datei konnte nicht gelesen werden") from e
     options = Options.parse({"kind": "audio", "format": fmt, "quality": quality})
+    info.update({"cover_mode": cover_mode, "cover_jpeg": cover_jpeg,
+                 "cover_style": data.get("style") if data.get("style") in aicover.STYLES else "art",
+                 "cover_prompt": (data.get("prompt") or "").strip()[:300] or None})
     item = manager.add_upload(src, name, options, user.username, info)
     _audit(request, "download", "Datei hochgeladen & umgewandelt", detail=f"{name} → {fmt}")
     return {"id": item.id}
+
+
+@api.get("/aicover/settings")
+async def aicover_get(request: Request):
+    _need(request, "admin")
+    return aicover.public()
+
+
+@api.put("/aicover/settings")
+async def aicover_put(request: Request):
+    _need(request, "admin")
+    res = aicover.update(await _json(request))
+    _audit(request, "admin", "KI-Cover eingestellt", detail=("an" if res["enabled"] else "aus") + " · " + res["provider"])
+    return res
 
 
 @api.delete("/upload/{uid}")

@@ -1532,3 +1532,20 @@ html.potato .up-drop:hover .up-ico, html.potato .up-row .up-bar i { animation: n
   .up-ico { width: 44px; height: 44px; }
   .up-acts .btn.accent { flex: 1; }
 }
+
+/* ---------- Upload: Cover-Wahl ---------- */
+.up-cover-group { margin-top: 16px; }
+.up-cover-group[hidden], .up-ai[hidden], .up-custom[hidden] { display: none !important; }
+.up-ai { display: grid; gap: 10px; margin-top: 12px; padding: 12px; border: 1.5px dashed var(--accent); background: hsl(var(--accent-h) 100% 50% / .04); animation: resIn .35s var(--ease) both; }
+.up-ai .legal-small { margin: 0; }
+.up-custom { display: flex; gap: 14px; align-items: center; margin-top: 12px; padding: 12px; border: 1.5px dashed var(--line); animation: resIn .35s var(--ease) both; }
+.up-custom b { display: block; font-size: 14px; word-break: break-all; }
+.up-custom .legal-small { margin: 2px 0 8px; }
+.up-cover-pick { position: relative; width: 92px; height: 92px; flex: none; display: grid; place-items: center; cursor: pointer;
+  background: var(--bg); border: 2px solid var(--paper); box-shadow: 4px 4px 0 var(--accent); overflow: hidden; }
+.up-cover-pick img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+.up-custom.has .up-cover-pick img { display: block; }
+.up-cover-pick .ph { font-size: 32px; }
+.stats .busy-note { color: var(--accent); animation: busyBlink 1.6s ease-in-out infinite; }
+@keyframes busyBlink { 50% { opacity: .55; } }
+html.potato .stats .busy-note { animation: none; }

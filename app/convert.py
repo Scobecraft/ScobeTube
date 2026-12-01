@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, tags
+from . import aicover, config, tags
 
 log = logging.getLogger("scobetube.convert")
 
@@ -146,7 +146,9 @@ def probe(path: Path) -> dict[str, Any]:
         duration = float(fmt.get("duration") or audio.get("duration") or 0) or None
     except ValueError:
         duration = None
-    return {"codec": audio.get("codec_name"), "duration": duration, "video": bool(video),
+    pic = next((s for s in streams if s.get("codec_type") == "video"
+                and (s.get("disposition") or {}).get("attached_pic")), None)
+    return {"codec": audio.get("codec_name"), "duration": duration, "video": bool(video), "has_pic": bool(pic),
             "title": tags_.get("title"), "artist": tags_.get("artist") or tags_.get("album_artist")}
 
 
@@ -180,16 +182,46 @@ def _unique(target: Path) -> Path:
     return target
 
 
-def _cover_from_video(src: Path, duration: float | None) -> bytes | None:
-    """Ein Standbild aus dem Video als Cover (bei ca. 10 % der Länge)."""
-    at = max(0.0, (duration or 0) * 0.1)
+def _cover_from_video(src: Path, duration: float | None, embedded: bool = False) -> bytes | None:
+    """Ein Standbild aus dem Video als Cover (bei ca. 10 % der Länge) – oder das eingebettete Cover einer Audiodatei."""
+    at = 0.0 if embedded else max(0.0, (duration or 0) * 0.1)
     try:
-        proc = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{at:.2f}", "-i", str(src), "-frames:v", "1",
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{at:.2f}", "-i", str(src), "-map", "0:v:0", "-frames:v", "1",
                                "-vf", "scale='min(1000,iw)':-2", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
                               capture_output=True, timeout=60)
     except subprocess.SubprocessError:
         return None
     return proc.stdout if proc.returncode == 0 and len(proc.stdout) > 1000 else None
+
+
+COVER_EXT = ("mp3", "m4a", "flac", "opus")
+
+
+def start_ai_cover(manager, item, prompt: str | None, style: str) -> None:
+    """KI-Cover im Hintergrund malen lassen; die Datei ist schon fertig und nutzbar."""
+    item.note = "🎨 KI malt das Cover … (kann ein paar Minuten dauern)"
+    manager._update(item)
+
+    def work() -> None:
+        try:
+            jpeg = aicover.generate(aicover.build_prompt(item.title or "Song", item.uploader, prompt, style))
+            path = manager.file_path(item)
+            if not path or not path.is_file():
+                return   # inzwischen gelöscht
+            tags.write(path, None, None, None, jpeg)
+            item.thumbnail = f"api/items/{item.id}/cover?v={int(time.time())}"
+            item.filesize = path.stat().st_size
+            item.note = None
+            manager._update(item)
+            log.info("KI-Cover fertig: %s", item.title)
+            if manager.on_done and item.library:
+                manager.on_done(item)   # Mediathek-Kopie mit neuem Cover aktualisieren
+        except Exception as e:  # noqa: BLE001
+            log.info("KI-Cover für %s fehlgeschlagen: %s", item.id, e)
+            item.note = f"KI-Cover ging nicht: {e}"[:200]
+            manager._update(item)
+
+    threading.Thread(target=work, name=f"aicover-{item.id}", daemon=True).start()
 
 
 def run(manager, item, src: Path, info: dict[str, Any], flag: threading.Event) -> None:
@@ -229,25 +261,24 @@ def run(manager, item, src: Path, info: dict[str, Any], flag: threading.Event) -
             raise InterruptedError
         if proc.returncode != 0 or not tmp_out.exists():
             raise RuntimeError("Umwandeln fehlgeschlagen: " + (err.strip().splitlines() or ["unbekannter Fehler"])[-1][:300])
-        # Cover: bei Videos ein Standbild, sonst das eingebettete Cover behalten
-        if info.get("video") and ext in ("mp3", "m4a", "flac", "opus"):
-            item.note = "Cover wird erstellt …"
-            manager._update(item, persist=False)
-            jpeg = _cover_from_video(src, duration)
+        # Cover: Standbild/vorhandenes Cover, eigenes Bild, KI (kommt im Hintergrund nach) oder keins
+        mode = info.get("cover_mode") or "video"
+        jpeg = None
+        if ext in COVER_EXT and mode != "none":
+            if mode == "custom" and info.get("cover_jpeg"):
+                jpeg = info["cover_jpeg"]
+            elif info.get("video") or info.get("has_pic"):
+                item.note = "Cover wird erstellt …"
+                manager._update(item, persist=False)
+                jpeg = _cover_from_video(src, duration, embedded=not info.get("video"))
+        try:
             if jpeg:
-                try:
-                    tags.write(tmp_out, item.title or None, None, None, jpeg)
-                    item.thumbnail = f"api/items/{item.id}/cover?v={int(time.time())}"
-                except Exception as e:  # noqa: BLE001
-                    log.info("Cover für %s nicht gesetzt: %s", item.id, e)
-        elif tags.supported(tmp_out):
-            try:
-                if tags.read_cover(tmp_out):
-                    item.thumbnail = f"api/items/{item.id}/cover?v={int(time.time())}"
-                if item.title and not tags.read(tmp_out).get("title"):
-                    tags.write(tmp_out, item.title, None, None, None)
-            except Exception:  # noqa: BLE001
-                pass
+                tags.write(tmp_out, item.title or None, None, None, jpeg)
+                item.thumbnail = f"api/items/{item.id}/cover?v={int(time.time())}"
+            elif tags.supported(tmp_out) and item.title and not tags.read(tmp_out).get("title"):
+                tags.write(tmp_out, item.title, None, None, None)
+        except Exception as e:  # noqa: BLE001
+            log.info("Cover/Titel für %s nicht gesetzt: %s", item.id, e)
         shutil.move(str(tmp_out), target)
         item.filename = str(target.relative_to(config.DOWNLOAD_DIR))
         item.filesize = target.stat().st_size
@@ -263,6 +294,8 @@ def run(manager, item, src: Path, info: dict[str, Any], flag: threading.Event) -
                 manager.on_done(item)
             except Exception as e:  # noqa: BLE001
                 log.warning("Nachbearbeitung fehlgeschlagen: %s", e)
+        if mode == "ai" and ext in COVER_EXT:
+            start_ai_cover(manager, item, info.get("cover_prompt"), info.get("cover_style") or "art")
     except InterruptedError:
         item.status, item.note = "cancelled", None
         item.finished = time.time()
